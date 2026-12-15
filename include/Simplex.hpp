@@ -4,7 +4,7 @@
 #include <vector>
 
 inline constexpr double tolerance = 1e-9; // sinais e otimalidade
-inline constexpr double integer_tolerance = 1e-6; // "quase inteiro"
+inline constexpr double integer_tolerance = 1e-6; // tolerância para considerar um valor inteiro
 
 enum class Situation { Optimal, Unlimited, Infeasible };
 
@@ -20,8 +20,8 @@ struct Solution {
     double z;
 };
 
-// Simplex de duas fases.
+// Simplex tabular de duas fases (primeira base pela Opção A).
 Solution solve_relaxation(const Problem& p, std::vector<int>& basis);
 
-// Resolve um PL qualquer (troca o sinal das linhas com b < 0 antes).
+// Resolve um PL qualquer. Antes troca o sinal das linhas com b < 0.
 Solution solve(Problem p);

@@ -11,81 +11,115 @@ using Eigen::VectorXd;
 
 namespace {
 
-    // x_B = B^{-1} b nas posições da base, zero nas demais
-    VectorXd basic_solution(const MatrixXd& A, const VectorXd& b, const std::vector<int>& basis) {
-        const MatrixXd B = A(Eigen::placeholders::all, basis);
-        const VectorXd x_B = B.partialPivLu().solve(b);
+    // O quadro (tableau) tem m + 1 linhas. As m primeiras são as restrições e a
+    // última guarda os custos relativos c_j - z_j. A última coluna é o lado direito b.
 
-        VectorXd x = VectorXd::Zero(A.cols());
-        x(basis) = x_B;
+    // Monta o primeiro quadro [A | b] com a linha dos custos ainda vazia
+    MatrixXd first_tableau(const MatrixXd& A, const VectorXd& b) {
+        MatrixXd T = MatrixXd::Zero(A.rows() + 1, A.cols() + 1);
+        T.topLeftCorner(A.rows(), A.cols()) = A;
+        T.topRightCorner(A.rows(), 1) = b;
+        return T;
+    }
+
+    // Lê a solução no quadro. Cada variável básica vale o b da sua linha e as outras valem zero
+    VectorXd tableau_solution(const MatrixXd& T, const std::vector<int>& basis) {
+        VectorXd x = VectorXd::Zero(T.cols() - 1);
+        for (std::size_t i = 0; i < basis.size(); ++i) {
+            x(basis[i]) = T(static_cast<Eigen::Index>(i), T.cols() - 1);
+        }
         return x;
     }
 
-    // Iterações do simplex a partir de uma base factível.
+    // Pivoteia no elemento (row, col). Divide a linha do pivô pelo pivô e zera a
+    // coluna do pivô nas outras linhas, inclusive na linha dos custos
+    void pivot(MatrixXd& T, std::vector<int>& basis, int row, int col) {
+        T.row(row) /= T(row, col);
+        for (int i = 0; i < T.rows(); ++i) {
+            if (i == row) continue;
+            const double factor = T(i, col);
+            T.row(i) -= factor * T.row(row);
+        }
+        basis[row] = col;
+
+        // Valores menores que a tolerância são erro de arredondamento e viram zero.
+        // Sem isso, um b_i que deveria ser 0 fica como 1e-12, os empates da regra
+        // de Bland deixam de ser detectados e o simplex pode ciclar.
+        T = (T.array().abs() < tolerance).select(0.0, T);
+    }
+
+    // Coluna de folga "somada" da linha i, com 1 nessa linha e 0 nas outras.
+    // Devolve -1 se não houver.
+    int slack_column(const MatrixXd& A, int i) {
+        for (int j = 0; j < A.cols(); ++j) {
+            if (A(i, j) != 1.0) continue;
+            bool unit = true;
+            for (int k = 0; k < A.rows(); ++k) {
+                if (k != i && A(k, j) != 0.0) unit = false;
+            }
+            if (unit) return j;
+        }
+        return -1;
+    }
+
+    // Iterações do simplex no quadro com o custo c.
     // Só as colunas 0 .. allowed-1 podem entrar na base.
-    Situation run_simplex(const MatrixXd& A, const VectorXd& b, const VectorXd& c,
-        std::vector<int>& basis, int allowed) {
-        const int m = static_cast<int>(A.rows());
-        const int n = static_cast<int>(A.cols());
-        const int max_iterations = 100 * (m + n);   // proteção contra ciclagem
+    // Usa a regra de Bland, que evita ciclagem. Entra a primeira coluna com custo
+    // relativo negativo e, no empate do teste da razão, sai a de menor índice.
+    Situation run_simplex(MatrixXd& T, std::vector<int>& basis, const VectorXd& c, int allowed) {
+        const int m = static_cast<int>(T.rows()) - 1;
+        const int rhs = static_cast<int>(T.cols()) - 1;
+        const int max_iterations = 1000 * (m + rhs);   // proteção contra laço infinito
+
+        // A linha dos custos relativos recebe c_j menos c_B(i) vezes a linha i
+        T.row(m).setZero();
+        T.row(m).head(c.size()) = c.transpose();
+        for (int i = 0; i < m; ++i) {
+            const double cost_basic = c(basis[i]);
+            T.row(m) -= cost_basic * T.row(i);
+        }
 
         for (int iteration = 0; iteration < max_iterations; ++iteration) {
-            const MatrixXd B = A(Eigen::placeholders::all, basis);
-            const auto lu = B.partialPivLu();       // uma fatoração, três sistemas
-
-            const VectorXd x_B = lu.solve(b);                    // B x_B = b
-            const VectorXd c_B = c(basis);
-            const VectorXd pi = lu.transpose().solve(c_B);       // B^T pi = c_B
-            const VectorXd reduced_cost = c - A.transpose() * pi;  // c_j - pi^T a_j
-
-            std::vector<bool> is_basic(n, false);
-            for (int j : basis) is_basic[j] = true;
-
-            // Entra a coluna de menor custo relativo (se negativo)
             int entering = -1;
-            double lowest = -tolerance;
             for (int j = 0; j < allowed; ++j) {
-                if (!is_basic[j] && reduced_cost(j) < lowest) {
-                    lowest = reduced_cost(j);
+                if (T(m, j) < -tolerance) {
                     entering = j;
+                    break;
                 }
             }
             if (entering == -1) return Situation::Optimal;
 
-            const VectorXd y = lu.solve(A.col(entering));        // B y = a_k
-
-            // Teste da razão: sai a linha de menor x_Bi / y_i com y_i > 0
+            // Teste da razão. Sai a linha de menor b_i / T(i, k) com T(i, k) > 0
             int leaving = -1;
             double step = std::numeric_limits<double>::infinity();
             for (int i = 0; i < m; ++i) {
-                if (y(i) > tolerance && x_B(i) / y(i) < step) {
-                    step = x_B(i) / y(i);
+                if (T(i, entering) <= tolerance) continue;
+                const double ratio = T(i, rhs) / T(i, entering);
+                const bool smaller = ratio < step - tolerance;
+                const bool tie = ratio <= step + tolerance && leaving != -1 && basis[i] < basis[leaving];
+                if (leaving == -1 || smaller || tie) {
+                    step = ratio;
                     leaving = i;
                 }
             }
-            if (leaving == -1) return Situation::Unlimited;      // y <= 0: custo cai sem limite
+            if (leaving == -1) return Situation::Unlimited;      // coluna sem elemento positivo
 
-            basis[leaving] = entering;
+            pivot(T, basis, leaving, entering);
         }
-        throw std::runtime_error("maximum number of iterations exceeded (possible cycling)");
+        throw std::runtime_error("maximum number of iterations exceeded");
     }
 
     // Artificial que sobrou na base (com valor zero) é trocada por uma variável original.
     // Se nenhuma serve, a restrição é redundante e a artificial fica.
-    void expel_artificials(const MatrixXd& A, std::vector<int>& basis, int n) {
-        const int m = static_cast<int>(A.rows());
+    void expel_artificials(MatrixXd& T, std::vector<int>& basis, int n) {
+        const int m = static_cast<int>(T.rows()) - 1;
 
         for (int i = 0; i < m; ++i) {
             if (basis[i] < n) continue;
 
-            // u^T = e_i^T B^{-1}
-            const MatrixXd B = A(Eigen::placeholders::all, basis);
-            const VectorXd u = B.transpose().partialPivLu().solve(VectorXd::Unit(m, i));
-
             for (int j = 0; j < n; ++j) {
-                const bool is_basic = std::find(basis.begin(), basis.end(), j) != basis.end();
-                if (!is_basic && std::abs(u.dot(A.col(j))) > tolerance) {
-                    basis[i] = j;                   // pivô degenerado
+                if (std::abs(T(i, j)) > tolerance) {
+                    pivot(T, basis, i, j);          // pivô degenerado (b_i = 0)
                     break;
                 }
             }
@@ -98,8 +132,9 @@ Solution solve_relaxation(const Problem& p, std::vector<int>& basis) {
     const int m = static_cast<int>(p.A.rows());
     const int n = static_cast<int>(p.A.cols());
 
-    // Fase I:  min soma das artificiais  s.a.  Ax + Ia = b, s.a x, a >= 0
-    // A base formada pelas artificiais já é factível (a = b >= 0).
+    // Fase I. Minimiza a soma das artificiais s.a. Ax + Ia = b com x >= 0 e a >= 0.
+    // Pela Opção A, cada restrição que já tem uma folga "somada" começa com essa
+    // folga na base. As outras começam com a sua artificial, na coluna n + i.
     MatrixXd A_artificial(m, n + m);
     A_artificial << p.A, MatrixXd::Identity(m, m);
 
@@ -107,24 +142,29 @@ Solution solve_relaxation(const Problem& p, std::vector<int>& basis) {
     c_phase1.tail(m).setOnes();
 
     basis.assign(m, 0);
-    std::iota(basis.begin(), basis.end(), n);
+    for (int i = 0; i < m; ++i) {
+        const int slack = slack_column(p.A, i);
+        basis[i] = (slack != -1) ? slack : n + i;
+    }
 
-    run_simplex(A_artificial, p.b, c_phase1, basis, n + m);
+    // As artificiais nunca voltam para a base depois de sair
+    MatrixXd T = first_tableau(A_artificial, p.b);
+    run_simplex(T, basis, c_phase1, n);
 
-    const VectorXd x_phase1 = basic_solution(A_artificial, p.b, basis);
+    const VectorXd x_phase1 = tableau_solution(T, basis);
     if (c_phase1.dot(x_phase1) > tolerance) {
         return { Situation::Infeasible, VectorXd(), std::numeric_limits<double>::quiet_NaN() };
     }
 
-    expel_artificials(A_artificial, basis, n);
+    expel_artificials(T, basis, n);
 
-    // Fase II: custo original, artificiais proibidas de entrar
+    // Fase II. Usa o custo original e as artificiais não podem entrar
     VectorXd c_phase2 = VectorXd::Zero(n + m);
     c_phase2.head(n) = p.c;
 
-    const Situation situation = run_simplex(A_artificial, p.b, c_phase2, basis, n);
+    const Situation situation = run_simplex(T, basis, c_phase2, n);
 
-    const VectorXd x = basic_solution(A_artificial, p.b, basis).head(n);
+    const VectorXd x = tableau_solution(T, basis).head(n);
     const double z = (situation == Situation::Unlimited)
         ? -std::numeric_limits<double>::infinity()
         : p.c.dot(x);

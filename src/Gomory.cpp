@@ -52,7 +52,7 @@ Solution solve_integer(Problem p) {
         int row = -1;
         double largest = 0.0;
         for (int i = 0; i < static_cast<int>(basis.size()); ++i) {
-            if (basis[i] >= p.A.cols()) continue;           // artificial: vale zero
+            if (basis[i] >= p.A.cols()) continue;           // a artificial vale zero
             const double fraction = fractional_part(relaxation.x(basis[i]));
             if (fraction > largest) {
                 largest = fraction;
@@ -60,7 +60,7 @@ Solution solve_integer(Problem p) {
             }
         }
 
-        // Tudo inteiro: descarta as variáveis de excesso dos cortes
+        // Tudo é inteiro. Descarta as variáveis de excesso dos cortes
         if (row == -1) {
             return { Situation::Optimal, relaxation.x.head(original_cols), relaxation.z };
         }

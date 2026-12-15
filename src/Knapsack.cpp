@@ -6,15 +6,18 @@
 using Eigen::MatrixXd;
 using Eigen::VectorXd;
 
-// Mochila 0-1:
+// Mochila 0-1 aplicada à seleção de projetos com orçamento limitado.
+// Uma empresa tem R$ 47 mil para investir e 6 projetos candidatos. O projeto i
+// custa w_i e tem retorno esperado v_i, em mil reais. x_i = 1 se ele é escolhido.
+//
 //   max  sum_i v_i x_i
 //   s.a. sum_i w_i x_i <= W,   x_i em {0, 1}
 //
-// Forma padrão (min -v^T x), com n itens:
+// Forma padrão (min -v^T x) com n itens
 //   sum_i w_i x_i + s0 = W       (folga da capacidade)
 //   x_i + s_i = 1                (limite superior de cada item)
 //   x, s >= 0 e inteiros
-// Colunas: x_0..x_{n-1}, s0, s_1..s_n  ->  2n + 1 colunas, n + 1 linhas.
+// São 2n + 1 colunas (x_0..x_{n-1}, s0, s_1..s_n) e n + 1 linhas.
 Problem build_knapsack(const std::vector<int>& values, const std::vector<int>& weights,
     int capacity) {
     const int n = static_cast<int>(values.size());
